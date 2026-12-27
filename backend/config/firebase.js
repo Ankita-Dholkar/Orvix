@@ -1,32 +1,33 @@
 import { cert, initializeApp } from "firebase-admin";
 import dotenv from "dotenv";
-import { readFileSync } from "node:fs";
 
 dotenv.config();
 
-const serviceAccountMetadata = process.env.FIREBASE_SERVICE_ACCOUNT_JSON
-  ? JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON)
-  : JSON.parse(
-      readFileSync(new URL("../serviceAccountKey.json", import.meta.url), "utf8")
-    );
+const projectId = process.env.FIREBASE_PROJECT_ID;
+const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
 
 const privateKey =
-  process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n") ||
-  serviceAccountMetadata.private_key;
+  process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n");
 
-if (!privateKey) {
-  throw new Error("FIREBASE_PRIVATE_KEY is required for Firebase Admin.");
+const missingFirebaseConfig = [
+  ["FIREBASE_PROJECT_ID", projectId],
+  ["FIREBASE_CLIENT_EMAIL", clientEmail],
+  ["FIREBASE_PRIVATE_KEY", privateKey],
+].filter(([, value]) => !value);
+
+if (missingFirebaseConfig.length > 0) {
+  throw new Error(
+    `Missing Firebase Admin environment variables: ${missingFirebaseConfig
+      .map(([name]) => name)
+      .join(", ")}`
+  );
 }
 
-const serviceAccount = {
-  ...serviceAccountMetadata,
-  private_key_id:
-    process.env.FIREBASE_PRIVATE_KEY_ID ||
-    serviceAccountMetadata.private_key_id,
-  private_key: privateKey,
-};
-
 export const app = initializeApp({
-  projectId: serviceAccount.project_id,
-  credential: cert(serviceAccount),
+  projectId,
+  credential: cert({
+    projectId,
+    clientEmail,
+    privateKey,
+  }),
 });

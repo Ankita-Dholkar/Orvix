@@ -80,9 +80,9 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 Keep `ENCRYPTION_KEY` stable. Changing it makes stored integration tokens unreadable.
 
-For Firebase Admin credentials, the backend reads `FIREBASE_PRIVATE_KEY_ID` and `FIREBASE_PRIVATE_KEY` from the backend environment. Set them in `backend/.env` locally and in your hosting provider's secret settings after deployment. Store line breaks in `FIREBASE_PRIVATE_KEY` as escaped `\n` sequences.
+Firebase Admin uses `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` from the backend environment. Set these in `backend/.env` locally and in your hosting provider's environment/secret settings after deployment. Store line breaks in `FIREBASE_PRIVATE_KEY` as escaped `\n` sequences. `FIREBASE_PRIVATE_KEY_ID` is included as key metadata but is not required to initialize Firebase. The backend no longer needs `backend/serviceAccountKey.json`; keep the local file ignored and do not commit it.
 
-The remaining service-account metadata (`project_id`, `client_email`, and related fields) can be loaded from `backend/serviceAccountKey.json` locally; that file is ignored by Git. For a hosted environment without a mounted file, set `FIREBASE_SERVICE_ACCOUNT_JSON` to a JSON object containing the metadata but not the private key fields, and set the two private-key variables separately. Never commit the service-account JSON or private key.
+The project ID, service-account email, and key ID identify the Firebase service account; the private key is the sensitive signing credential. Never commit or expose the private key.
 
 ### 3. Install and run
 
