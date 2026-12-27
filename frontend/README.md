@@ -101,13 +101,3 @@ Run these commands from `frontend/`.
 | `npm run build` | Build the production files in `dist/`. |
 | `npm run preview` | Serve the last build locally. Match the backend's `CLIENT_URL` and `FRONTEND_URL` to the preview origin when testing authentication. |
 | `npm run lint` | Run ESLint. |
-
-## Troubleshooting
-
-| Symptom | What to check |
-| --- | --- |
-| `504 Outdated Optimize Dep` | Stop Vite, run `npm run dev -- --force`, then hard-refresh the tab. This project's cache is in `node_modules/.vite-frontend`. |
-| `auth/invalid-continue-uri` | Verify the Firebase web configuration, API key, and authorized browser domain. |
-| Session disappears after login | Keep the frontend and API on the same hostname. Avoid mixing `localhost` and `127.0.0.1` in browser URLs. Confirm that `CLIENT_URL` matches the actual Vite origin. |
-| Google returns `Cannot GET` after consent | Check the callback path and port. If using a tunnel, forward it to the backend and register the full tunnel callback URL in Google Cloud. |
-| Tailwind reports a missing `@tailwind base` directive | Keep the local PostCSS override in [vite.config.js](vite.config.js). It prevents a parent project's PostCSS setup from processing these styles a second time. |
