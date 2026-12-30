@@ -1,6 +1,7 @@
 
-import React, { useState } from "react";
-import axios from "axios";
+import { useState } from "react";
+import { useDispatch, useSelector } from "react-redux";
+import { updateCredits } from "@/redux/userSlice";
 import {
   Check,
   Zap,
@@ -101,6 +102,8 @@ const loadRazorpayScript = () => {
 };
 
 function Pricing() {
+  const dispatch = useDispatch();
+  const id = useSelector(state => state.auth.user.id);
   const [loadingPlan, setLoadingPlan] = useState(null);
 
   const handlePurchase = async (planId) => {
@@ -162,8 +165,7 @@ function Pricing() {
               verifyData.message || "Payment verified successfully!"
             );
 
-            // Refresh current page/user data if needed.
-            // Add your auth-context user refresh here.
+            dispatch(updateCredits({ id, credits: verifyData.remainingCredits }));
           } catch (error) {
             toast.error(
               error.response?.data?.message ||

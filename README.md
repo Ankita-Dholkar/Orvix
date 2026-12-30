@@ -136,8 +136,9 @@ New accounts receive 100 credits.
 | Action | Cost |
 | --- | --- |
 | General chat | 5 credits |
-| Agent reply | 10 credits |
-| Completed approval flow | 15 credits |
+| Agent reply or approval draft | 10 credits |
+| Rejection | No additional charge |
+| Confirmed external action | 5 additional credits, 15 total |
 
 | Plan | Credits added | Price |
 | --- | --- | --- |
@@ -166,3 +167,22 @@ API route groups: `/api/auth`, `/api/agents`, `/api/chat`, `/api/agent-chat`, `/
 | `frontend/` | `npm run preview` | Preview the production build |
 | `frontend/` | `npm run lint` | Run ESLint |
 | `backend/` | `npm run dev` | Start the API with nodemon |
+| `backend/` | `npm start` | Start the production API |
+| `backend/` | `npm test` | Run tests using a temporary local database and simulated providers |
+
+## Deploying on Render
+
+- The static site uses root `frontend`, build `npm ci && npm run build`, and publish directory `dist`. Set `VITE_SERVER_URL` to the HTTPS API origin and rebuild after any change. The build emits entry pages for direct visits to each React route. For additional routes, update the list in `vite.config.js` or use a [Render SPA rewrite](https://render.com/docs/redirects-rewrites) from `/*` to `/index.html`.
+- The web service uses root `backend`, build `npm ci`, start `npm start`, and health check `/health`. Allow Render to set the port. The endpoint reports readiness after MongoDB and the checkpoint indexes initialize.
+- Set `CLIENT_URL` and `FRONTEND_URL` to the same frontend origin without a trailing slash. Add the frontend host to Firebase authorized domains. Register the exact backend callback `/api/integrations/google/callback` in Google Cloud and set `GOOGLE_REDIRECT_URI` to its full HTTPS URL.
+- Use the same MongoDB URI, token encryption key, and Google credentials across deploys. The API passes required settings to its MCP child. A separate MCP deployment is unnecessary.
+
+## Chat and approval flow
+
+General chat answers questions. For a Gmail demo, connect Google in Integrations and choose **Use agent** on an agent with **Send Emails** enabled. Ask it to send an email to a test address you control. Review the recipient, subject, and body. Reject to test without sending. Approval runs the tool once for the current preview. Check the connected account before repeating an action with an uncertain result.
+
+The History menu reads the signed-in user's conversations from MongoDB. Session storage holds the current thread ID for navigation and refresh. New conversations have separate IDs for display and user-scoped LangGraph execution. Existing checkpoints from before the conversation collection was introduced are not listed automatically.
+
+A conditional balance update reserves credits before each turn. The reservation is settled once or released on failure. A paid draft remains charged if sending fails. A successful send, calendar event or Instagram post requires a provider ID. If a process stops unexpectedly, a periodic cleanup releases unresolved reservations over one hour old without retrying the action.
+
+Run `npm test` from `backend` with `mongod` available on PATH. The tests start an isolated server on loopback with a temporary database, exercise LangGraph and MCP discovery, and simulate Groq, Gmail and Razorpay responses.

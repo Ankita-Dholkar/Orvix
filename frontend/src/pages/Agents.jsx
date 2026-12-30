@@ -16,7 +16,8 @@ import {
   deleteAgentApi,
 } from "@/features/agents/agentApi";
 
-import { Button, buttonVariants } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/buttonVariants";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 // ---------------- SENSE-STYLE DARK UI ----------------
@@ -34,32 +35,16 @@ function Agents() {
   const [error, setError] = useState("");
   const [deletingId, setDeletingId] = useState(null);
 
-  const loadAgents = async () => {
-    try {
-      setLoading(true);
-      setError("");
-
-      const response = await fetchAgentsApi();
-
-      const agentList = Array.isArray(response)
-        ? response
-        : response?.agents ??
-          response?.data?.agents ??
-          response?.data ??
-          [];
-
-      setAgents(Array.isArray(agentList) ? agentList : []);
-    } catch (err) {
-      setError(
-        err.response?.data?.message || "Failed to load agents."
-      );
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadAgents();
+    let active = true;
+    fetchAgentsApi().then(response => {
+      if (active) setAgents(response.agents ?? []);
+    }).catch(err => {
+      if (active) setError(err.response?.data?.message || "Failed to load agents.");
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
   }, []);
 
   const handleDelete = async (agent) => {

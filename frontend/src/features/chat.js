@@ -1,35 +1,16 @@
 import api from "@/api";
 
-export const sendMessageApi = async ({ message, threadId }) => {
-  const response = await api.post("/api/chat", {
-    message,
-    ...(threadId ? { threadId } : {}),
-  });
+export const sendMessageApi = async ({ message, threadId }) =>
+  (await api.post("/api/chat", { message, threadId })).data.data;
 
-  return response.data.data;
-};
+export const agentChat = async ({ message, threadId, agentId }) =>
+  (await api.post("/api/agent-chat", { message, threadId, agentId })).data.data;
 
-export const agentChat = async ({ message, threadId, agentId }) => {
-  const response = await api.post("/api/agent-chat", {
-    message,
-    ...(threadId ? { threadId } : {}),
-    agentId,
-  });
+export const approveEmailApi = async ({ agentId, threadId, approved, approvalId }) =>
+  (await api.post("/api/agent-chat/approve-email", { agentId, threadId, approved, approvalId })).data.data;
 
-  console.log("Agent chat response:", response.data);
+export const listChats = async before =>
+  (await api.get("/api/chat", { params: { before } })).data.chats;
 
-  return response.data.data;
-};
-
-// Approve or reject an email
-export const approveEmailApi = async ({ agentId, threadId, approved }) => {
-  const response = await api.post("/api/agent-chat/approve-email", {
-    agentId,
-    threadId,
-    approved,
-  });
-
-  console.log("Email approval response:", response.data);
-
-  return response.data.data;
-};
+export const getChat = async threadId =>
+  (await api.get("/api/chat/" + encodeURIComponent(threadId))).data;

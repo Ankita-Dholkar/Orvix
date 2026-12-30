@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { Menu } from "@base-ui/react/menu";
 import {
   ArrowUp, Bot, CalendarDays, Check, ChevronDown, Clock, Coins, ImagePlus,
@@ -7,16 +7,18 @@ import {
 } from "lucide-react";
 
 import { fetchAgentsApi } from "@/features/agents/agentApi";
-import { sendMessageApi, agentChat, approveEmailApi } from "@/features/chat";
+import ChatHistory from "@/components/ChatHistory";
+import { getChat, sendMessageApi, agentChat, approveEmailApi } from "@/features/chat";
 import { logoutApi } from "@/features/auth.js";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { buttonVariants } from "@/components/ui/buttonVariants";
+import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useDispatch, useSelector } from "react-redux";
-import { clearUser } from "@/redux/userSlice";
+import { clearUser, updateCredits } from "@/redux/userSlice";
 
 const hideScrollbar =
   "[-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden";
@@ -47,9 +49,12 @@ function MenuLink({ to, children, className = "gap-2.5 py-2.5" }) {
   );
 }
 
-function getInterrupt(response) {
-  const item = response?.interrupts?.[0];
-  return item?.value ?? item;
+function approvalCard(item, agentId, threadId) {
+  if (!item) return null;
+  const data = item.value;
+  const type = { email_approval: "email", calendar_approval: "calendar", instagram_publish_approval: "instagram" }[data.type];
+  if (!type) throw new Error("Unknown approval. Reopen the conversation.");
+  return { ...data, type, agentId, threadId, approvalId: item.id };
 }
 
 function normalizeAssistantReply(reply) {
@@ -68,6 +73,10 @@ export default function Home() {
   const fileInputRef = useRef(null);
   const { user: currentUser } = useSelector((state) => state.auth);
 
+  const location = useLocation();
+  const [requestedAgent] = useState(location.state?.selectedAgentId);
+  const storageKey = "orvix.active." + currentUser.id;
+  const [restoreId, setRestoreId] = useState(() => requestedAgent ? null : sessionStorage.getItem(storageKey));
   const [prompt, setPrompt] = useState("");
   const [agents, setAgents] = useState([]);
   const [selectedAgent, setSelectedAgent] = useState(null);
@@ -97,7 +106,17 @@ export default function Home() {
         const list = Array.isArray(response)
           ? response
           : response?.agents ?? response?.data?.agents ?? [];
-        if (active) setAgents(list);
+        if (active) {
+          const available = list.filter(agent => agent.isActive !== false);
+          setAgents(available);
+          if (requestedAgent) {
+            const chosen = available.find(agent => (agent._id ?? agent.id) === requestedAgent);
+            setSelectedAgent(chosen ?? null);
+            if (!chosen) setAgentsError("That agent is unavailable. Choose another agent.");
+            sessionStorage.removeItem(storageKey);
+            navigate("/", { replace: true, state: null });
+          }
+        }
       } catch (error) {
         if (active) {
           setAgentsError(error?.response?.data?.message || "Failed to load agents.");
@@ -108,11 +127,44 @@ export default function Home() {
     };
     loadAgents();
     return () => { active = false; };
-  }, []);
+  }, [requestedAgent, storageKey, navigate]);
 
   useEffect(() => {
-    if (agents.length && !selectedAgent) setSelectedAgent(agents[0]);
-  }, [agents, selectedAgent]);
+    if (loading || !restoreId) return;
+    let active = true;
+    let timer;
+    let attempts = 0;
+    async function restore() {
+      try {
+        const saved = await getChat(restoreId);
+        if (!active) return;
+        const chosen = agents.find(agent => (agent._id ?? agent.id) === saved.agentId);
+        setSelectedAgent(saved.agentId ? chosen ?? { _id: saved.agentId, name: saved.agentName, unavailable: true } : null);
+        setMessages(saved.messages);
+        setThreadId(saved.threadId);
+        setPendingApproval(approvalCard(saved.pending, saved.agentId, saved.threadId));
+        dispatch(updateCredits({ id: currentUser.id, credits: saved.remainingCredits }));
+        sessionStorage.setItem(storageKey, saved.threadId);
+        if (saved.busy && attempts++ < 60) {
+          timer = setTimeout(restore, 1500);
+          return;
+        }
+        setChatError(saved.busy ? "Still processing. Reopen from History to check the result." :
+          saved.agentId && !chosen ? "This agent is unavailable. This chat is read-only." : "");
+      } catch (error) {
+        if (!active) return;
+        if (error.response?.status === 404 && attempts++ < 2) {
+          timer = setTimeout(restore, 750);
+          return;
+        }
+        if (error.response?.status === 404) sessionStorage.removeItem(storageKey);
+        setChatError("Could not restore this conversation. Try opening History again.");
+      }
+      if (active) setRestoreId(null);
+    }
+    restore();
+    return () => { active = false; clearTimeout(timer); };
+  }, [loading, restoreId, agents, storageKey, currentUser.id, dispatch]);
 
   useEffect(() => {
     return () => {
@@ -192,75 +244,13 @@ export default function Home() {
     }
   };
 
-  const createApprovalFromResponse = (response, fallbackAgentId, fallbackThreadId) => {
-    const approvalData = getInterrupt(response);
-    if (!approvalData) return false;
-
-    const common = {
-      agentId: fallbackAgentId,
-      threadId: response?.threadId ?? fallbackThreadId,
-    };
-
-    if (approvalData.type === "email_approval" && approvalData.email) {
-      setPendingApproval({
-        ...common,
-        type: "email",
-        email: {
-          to: approvalData.email.to ?? "",
-          subject: approvalData.email.subject ?? "",
-          body: approvalData.email.body ?? "",
-        },
-      });
-      setMessages((previous) => [...previous, {
-        role: "assistant",
-        content: "Email bhejne se pehle details review karein aur approval dein.",
-      }]);
-      return true;
-    }
-
-    if (approvalData.type === "calendar_approval" && approvalData.event) {
-      setPendingApproval({
-        ...common,
-        type: "calendar",
-        event: {
-          summary: approvalData.event.summary ?? "",
-          description: approvalData.event.description ?? "",
-          startDateTime: approvalData.event.startDateTime ?? "",
-          endDateTime: approvalData.event.endDateTime ?? "",
-          timeZone: approvalData.event.timeZone ?? "Asia/Kolkata",
-        },
-      });
-      setMessages((previous) => [...previous, {
-        role: "assistant",
-        content: "Calendar event create karne se pehle details review karein aur approval dein.",
-      }]);
-      return true;
-    }
-
-    // Expected interrupt payload from LangGraph:
-    // { type: "instagram_publish_approval", imageUrl, caption, topic, imageDescription, hashtags }
-    if (
-      ["instagram_publish_approval", "instagram_approval", "publish_instagram_image_approval"]
-        .includes(approvalData.type)
-    ) {
-      setPendingApproval({
-        ...common,
-        type: "instagram",
-        imageUrl: approvalData.imageUrl ?? approvalData.image_url ?? "",
-        caption: approvalData.caption ?? "",
-        topic: approvalData.topic ?? "",
-        imageDescription: approvalData.imageDescription ?? "",
-        hashtags: Array.isArray(approvalData.hashtags)
-          ? approvalData.hashtags
-          : [],
-      });
-      setMessages((previous) => [...previous, {
-        role: "assistant",
-        content: "Instagram par publish karne se pehle image aur caption review karein.",
-      }]);
-      return true;
-    }
-    return false;
+  const applyResponse = (response, agentId) => {
+    dispatch(updateCredits({ id: currentUser.id, credits: response.remainingCredits }));
+    setThreadId(response.threadId);
+    setPendingApproval(approvalCard(response.interrupts?.[0], agentId, response.threadId));
+    setMessages(previous => [...previous, {
+      role: "assistant", content: normalizeAssistantReply(response.reply),
+    }]);
   };
 
   const handleSubmit = async (event) => {
@@ -269,7 +259,7 @@ export default function Home() {
     if (
       (!userPrompt && !selectedImage) ||
       chatLoading || approvalLoading || logoutLoading ||
-      imageUploading || pendingApproval
+      imageUploading || pendingApproval || loading || restoreId || selectedAgent?.unavailable
     ) return;
 
     setChatError("");
@@ -293,6 +283,9 @@ export default function Home() {
         message += "\nIf I asked to publish this on Instagram, prepare a caption and request approval before publishing.";
       }
 
+      const activeId = threadId || crypto.randomUUID();
+      sessionStorage.setItem(storageKey, activeId);
+      setThreadId(activeId);
       setMessages((previous) => [...previous, {
         role: "user",
         content: message,
@@ -302,26 +295,17 @@ export default function Home() {
 
       const agentId = selectedAgent?._id ?? selectedAgent?.id;
       const response = selectedAgent
-        ? await agentChat({ message, threadId, agentId })
-        : await sendMessageApi({ message, threadId });
-
-      const resolvedThreadId = response?.threadId ?? threadId;
-      if (resolvedThreadId) setThreadId(resolvedThreadId);
-
-      if (
-        (response?.requiresApproval || response?.interrupted) &&
-        createApprovalFromResponse(response, agentId, resolvedThreadId)
-      ) {
-        clearSelectedImage();
-        return;
-      }
-
-      setMessages((previous) => [...previous, {
-        role: "assistant",
-        content: normalizeAssistantReply(response?.reply ?? response?.message ?? "Done."),
-      }]);
+        ? await agentChat({ message, threadId: activeId, agentId })
+        : await sendMessageApi({ message, threadId: activeId });
+      applyResponse(response, agentId);
       clearSelectedImage();
     } catch (error) {
+      if (error.response?.status && error.response.status < 500) {
+        setMessages(messages);
+        setPrompt(userPrompt);
+        setThreadId(threadId);
+        if (!threadId) sessionStorage.removeItem(storageKey);
+      }
       setChatError(
         error?.response?.data?.message ||
         error?.message ||
@@ -331,9 +315,6 @@ export default function Home() {
       setChatLoading(false);
     }
   };
-console.log(currentUser)
-  // Uses the existing resume/approval endpoint for email, calendar and Instagram interrupts.
-  // Backend must resume the same LangGraph thread with Command({ resume: { approved } }).
   const handleApproval = async (approved) => {
     if (!pendingApproval || approvalLoading) return;
     if (!pendingApproval.agentId || !pendingApproval.threadId) {
@@ -348,32 +329,11 @@ console.log(currentUser)
         agentId: pendingApproval.agentId,
         threadId: pendingApproval.threadId,
         approved,
+        approvalId: pendingApproval.approvalId,
       });
-
-      if (
-        (response?.requiresApproval || response?.interrupted) &&
-        createApprovalFromResponse(
-          response,
-          pendingApproval.agentId,
-          response?.threadId ?? pendingApproval.threadId
-        )
-      ) {
-        return;
-      }
-
-      setPendingApproval(null);
-      setMessages((previous) => [...previous, {
-        role: "assistant",
-        content: normalizeAssistantReply(
-          response?.reply ||
-          (approved
-            ? pendingApproval.type === "instagram"
-              ? "Instagram publish workflow resumed. Verify the publish result above."
-              : "Approval process complete. Verify the action status."
-            : "Action reject kar di gayi hai.")
-        ),
-      }]);
+      applyResponse(response, pendingApproval.agentId);
     } catch (error) {
+      if (error.response?.status === 409) setRestoreId(threadId);
       setChatError(
         error?.response?.data?.message ||
         error?.message ||
@@ -385,8 +345,11 @@ console.log(currentUser)
   };
 
   const handleNewChat = () => {
-    if (chatLoading || approvalLoading || pendingApproval) return;
+    if (isBusy) return;
+    sessionStorage.removeItem(storageKey);
+    if (selectedAgent?.unavailable) setSelectedAgent(null);
     setMessages([]);
+    setPendingApproval(null);
     setThreadId(null);
     setPrompt("");
     setChatError("");
@@ -409,7 +372,7 @@ console.log(currentUser)
   };
 
   const firstName = currentUser?.name?.split(" ")[0] || "there";
-  const isBusy = chatLoading || approvalLoading || logoutLoading || imageUploading;
+  const isBusy = loading || Boolean(restoreId) || chatLoading || approvalLoading || logoutLoading || imageUploading;
 
   const renderApprovalDetails = () => {
     if (!pendingApproval) return null;
@@ -460,6 +423,11 @@ console.log(currentUser)
             <span className="text-sm font-medium tracking-tight">Orvix</span>
           </Link>
           <div className="flex items-center gap-2.5">
+            <ChatHistory disabled={isBusy} active={threadId} onSelect={id => {
+              setPrompt("");
+              clearSelectedImage();
+              setRestoreId(id);
+            }} />
             <DropdownMenu>
               <DropdownMenuTrigger
                 aria-label="Open menu"
@@ -512,12 +480,13 @@ console.log(currentUser)
           <section className="flex min-h-0 flex-1 flex-col">
             <div className={`min-h-0 flex-1 overflow-y-auto ${hideScrollbar}`}>
               <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-5 px-4 py-8 sm:px-6">
-                {messages.length === 0 && (
+                {restoreId && <p className="text-center text-sm text-zinc-400">Loading conversation...</p>}
+                {!restoreId && messages.length === 0 && (
                   <div className="flex flex-1 flex-col items-center justify-center pb-8 text-center">
                     <div className="mb-7 grid size-14 place-items-center rounded-2xl bg-white text-zinc-900"><Workflow size={26} /></div>
                     <p className="text-base text-violet-300/80">Hi, {firstName}</p>
                     <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Can I help you with anything?</h1>
-                    <p className="mt-4 max-w-sm text-xs leading-5 text-zinc-500">Ask questions, automate tasks, or upload an image to prepare an Instagram post.</p>
+                    <p className="mt-4 max-w-sm text-xs leading-5 text-zinc-500">Ask a question in general chat or select an agent to perform tasks.</p>
                   </div>
                 )}
 
@@ -543,9 +512,10 @@ console.log(currentUser)
                       </div>
                     </div>
                     {renderApprovalDetails()}
+                    <p className="mt-3 text-xs text-zinc-400">Draft charged 10 credits. Approve for 5 more on success (15 total). Reject at no extra cost.</p>
                     <div className="mt-4 flex justify-end gap-2">
-                      <Button type="button" variant="outline" disabled={approvalLoading} onClick={() => handleApproval(false)} className="rounded-xl border-red-500/25 bg-transparent text-red-400 hover:bg-red-500/10 hover:text-red-300"><X className="mr-2 size-4" />{approvalLoading ? "Processing..." : "Reject"}</Button>
-                      <Button type="button" disabled={approvalLoading} onClick={() => handleApproval(true)} className={whiteBtn}><Check className="mr-2 size-4" />{approvalLoading ? "Processing..." : pendingApproval.type === "calendar" ? "Approve & Create" : pendingApproval.type === "instagram" ? "Approve & Publish" : "Approve & Send"}</Button>
+                      <Button type="button" variant="outline" disabled={isBusy || selectedAgent?.unavailable} onClick={() => handleApproval(false)} className="rounded-xl border-red-500/25 bg-transparent text-red-400 hover:bg-red-500/10 hover:text-red-300"><X className="mr-2 size-4" />{approvalLoading ? "Processing..." : "Reject"}</Button>
+                      <Button type="button" disabled={isBusy || selectedAgent?.unavailable} onClick={() => handleApproval(true)} className={whiteBtn}><Check className="mr-2 size-4" />{approvalLoading ? "Processing..." : pendingApproval.type === "calendar" ? "Approve & Create" : pendingApproval.type === "instagram" ? "Approve & Publish" : "Approve & Send"}</Button>
                     </div>
                   </div>
                 )}
@@ -573,7 +543,7 @@ console.log(currentUser)
                     event.preventDefault();
                     event.currentTarget.form?.requestSubmit();
                   }
-                }} placeholder={selectedAgent ? `Message ${selectedAgent.name}...` : "Ask me anything..."} disabled={isBusy || Boolean(pendingApproval)} className={`min-h-20 resize-none border-0 !bg-transparent px-2 py-1.5 text-sm text-white shadow-none placeholder:text-zinc-500 focus-visible:ring-0 ${hideScrollbar}`} />
+                }} placeholder={selectedAgent ? `Message ${selectedAgent.name}...` : "Ask me anything..."} disabled={isBusy || Boolean(pendingApproval) || selectedAgent?.unavailable} className={`min-h-20 resize-none border-0 !bg-transparent px-2 py-1.5 text-sm text-white shadow-none placeholder:text-zinc-500 focus-visible:ring-0 ${hideScrollbar}`} />
                 <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageSelect} />
                 <div className="flex items-center justify-between gap-3 pt-2">
                   <div className="flex min-w-0 items-center gap-2">
@@ -588,16 +558,19 @@ console.log(currentUser)
                         })}
                       >
                         <Bot size={14} className="shrink-0" />
-                        <span className="truncate">{loading ? "Loading agents..." : selectedAgent?.name || "Select agent"}</span>
+                        <span className="truncate">{loading ? "Loading agents..." : selectedAgent?.name || "General chat"}</span>
                         <ChevronDown size={12} />
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="start" side="top" className={`mb-2 w-60 ${menuContent}`}>
+                        <DropdownMenuItem className={menuItem} onClick={() => { handleNewChat(); setSelectedAgent(null); }}>
+                          General chat (5 credits)
+                        </DropdownMenuItem>
                         {loading && <DropdownMenuItem disabled className={menuItem}>Loading agents...</DropdownMenuItem>}
                         {!loading && !agents.length && <DropdownMenuItem disabled className={menuItem}>No agents found</DropdownMenuItem>}
                         {agents.map((agent) => {
                           const id = String(agent._id ?? agent.id);
                           const selectedId = String(selectedAgent?._id ?? selectedAgent?.id ?? "");
-                          return <DropdownMenuItem key={id} onClick={() => { setSelectedAgent(agent); setMessages([]); setThreadId(null); setPendingApproval(null); setPrompt(""); setChatError(""); clearSelectedImage(); }} className={`cursor-pointer gap-2 ${menuItem}`}><Bot size={15} className="shrink-0 text-violet-300" /><span className="truncate">{agent.name}</span>{selectedId === id && <span className="ml-auto text-xs text-violet-300">✓</span>}</DropdownMenuItem>;
+                          return <DropdownMenuItem key={id} onClick={() => { handleNewChat(); setSelectedAgent(agent); }} className={`cursor-pointer gap-2 ${menuItem}`}><Bot size={15} className="shrink-0 text-violet-300" /><span className="truncate">{agent.name}</span>{selectedId === id && <span className="ml-auto text-xs text-violet-300">✓</span>}</DropdownMenuItem>;
                         })}
                         <DropdownMenuSeparator className={menuSeparator} />
                         <MenuLink to="/agents/new" className="gap-2 py-1"><Plus size={15} />Create new agent</MenuLink>
@@ -606,12 +579,12 @@ console.log(currentUser)
                     </DropdownMenu>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Button type="button" variant="ghost" disabled={isBusy || Boolean(pendingApproval)} onClick={handleNewChat} className="h-8 rounded-lg px-3 text-xs text-zinc-400 hover:bg-white/10 hover:text-white">New chat</Button>
-                    <Button type="submit" size="icon" disabled={isBusy || Boolean(pendingApproval) || (!prompt.trim() && !selectedImage)} aria-label="Send message" className={`size-8 shrink-0 ${whiteBtn} disabled:bg-white/10 disabled:text-zinc-500`}><ArrowUp size={16} /></Button>
+                    <Button type="button" variant="ghost" disabled={isBusy} onClick={handleNewChat} className="h-8 rounded-lg px-3 text-xs text-zinc-400 hover:bg-white/10 hover:text-white">New chat</Button>
+                    <Button type="submit" size="icon" disabled={isBusy || selectedAgent?.unavailable || Boolean(pendingApproval) || (!prompt.trim() && !selectedImage)} aria-label="Send message" className={`size-8 shrink-0 ${whiteBtn} disabled:bg-white/10 disabled:text-zinc-500`}><ArrowUp size={16} /></Button>
                   </div>
                 </div>
               </form>
-              <p className="mx-auto mt-3 max-w-2xl text-center text-[10px] text-zinc-600">Orvix can make mistakes. Verify important information.</p>
+              <p className="mx-auto mt-3 max-w-2xl text-center text-[10px] text-zinc-600">{selectedAgent ? "Agent reply 10 credits / Completed action 15 total" : "General chat 5 credits / Select an agent for tasks"} | Balance {currentUser.credits}</p>
             </div>
           </section>
         </main>

@@ -124,6 +124,7 @@ export const verify = async (req, res) => {
     if (payment.status === "paid") {
       return res.status(200).json({
         message: "Payment already verified",
+        remainingCredits: req.user.credits,
       });
     }
 
@@ -162,32 +163,24 @@ export const verify = async (req, res) => {
       });
     }
 
-    // Mark payment as paid before adding credits
-    payment.status = "paid";
-    payment.razorpayPaymentId = razorpay_payment_id;
-
-    await payment.save();
-
-    // Add purchased credits
-   const user = await User.findByIdAndUpdate(
-    userId,
-    {
-      $inc: {
-        credits: payment.credits,
-      },
-    },
-    {
-      new: true,
-    }
-  );
-
-  if (!user) {
-    throw new Error("User not found");
-  }
+    // Keep the order receipt and balance in one atomic write. If recording
+    // the payment status fails, a retry can finish it without a second grant.
+    const granted = await User.findOneAndUpdate(
+      { _id: userId, paidOrders: { $ne: payment.razorpayOrderId } },
+      { $inc: { credits: payment.credits }, $addToSet: { paidOrders: payment.razorpayOrderId } },
+      { returnDocument: "after" }
+    );
+    const user = granted ?? await User.findById(userId);
+    if (!user) throw new Error("User not found");
+    await Payment.updateOne(
+      { _id: payment._id, status: "created" },
+      { $set: { status: "paid", razorpayPaymentId: razorpay_payment_id } }
+    );
 
     return res.status(200).json({
       message: "Payment verified successfully",
-      creditsAdded: payment.credits,
+      creditsAdded: granted ? payment.credits : 0,
+      remainingCredits: user.credits,
     });
   } catch (error) {
     console.error("Verify payment error:", error);

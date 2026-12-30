@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { capabilities, requestedAction, confirmedAction, literalEmail } from "./actions.js";
 import {
   StateGraph,
   MessagesAnnotation,
@@ -133,10 +135,7 @@ const createAgentGraph = async (agent, userId) => {
 
   const mcpTools = await getMCPTools();
 
-  console.log(
-    "Loaded MCP tools:",
-    mcpTools.map((tool) => tool.name)
-  );
+
 
   // --------------------------------------------------
   // FIND INDIVIDUAL MCP TOOLS
@@ -176,37 +175,9 @@ const analyzeImageMcpTool = findTool(mcpTools, [
   "analyze_image",
 ]);
   // --------------------------------------------------
-  // REMOVE RAW MCP TOOLS
-  // --------------------------------------------------
+  // Only expose explicitly wrapped tools and the built-in clock.
+  const securedTools = mcpTools.filter(t => ["automate_get_current_time", "get_current_time"].includes(t.name));
 
-  const protectedToolNames = new Set([
-    "automate_send_email",
-    "send_email",
-
-    "automate_create_calendar_event",
-    "create_calendar_event",
-
-    "automate_list_calendar_events",
-    "list_calendar_events",
-
-    "automate_list_emails",
-    "list_emails",
-
-    "automate_read_email",
-    "read_email",
-
-    "automate_publish_instagram_image",
-    "publish_instagram_image",
-
-    "automate_analyze_image",
-"analyze_image",
-  ]);
-
-  const securedTools = mcpTools.filter(
-    (tool) => !protectedToolNames.has(tool.name)
-  );
-
-  // --------------------------------------------------
   // SEND EMAIL TOOL
   // --------------------------------------------------
 
@@ -627,20 +598,11 @@ Requirements:
   }
 
   // --------------------------------------------------
-  // DEBUG: TOOLS PASSED TO LLM
-  // --------------------------------------------------
-
-  console.log(
-    "Tools passed to LLM:",
-    securedTools.map((tool) => tool.name)
+  const enabledTools = securedTools.filter(tool =>
+    !capabilities[tool.name] || agent.tools.includes(capabilities[tool.name])
   );
-
-  // --------------------------------------------------
-  // BIND TOOLS TO LLM
-  // --------------------------------------------------
-
-  const llmWithTools = llm.bindTools(securedTools);
-  const toolNode = new ToolNode(securedTools);
+  const llmWithTools = enabledTools.length ? llm.bindTools(enabledTools) : llm;
+  const toolNode = new ToolNode(enabledTools);
 
   // --------------------------------------------------
   // CURRENT DATE AND TIME
@@ -771,29 +733,49 @@ const chatNode = async (state) => {
  
   const hasImageUrl = /Image URL:\s*https:\/\/\S+/i.test(humanText);
  
-  const alreadyCalled = messages
-    .slice(lastHumanIndex + 1)
-    .some((m) =>
-      m?.tool_calls?.some((c) => c.name === "publish_instagram_image")
-    );
- 
-  const forcePublish =
-    Boolean(publishInstagramImageMcpTool) &&
-    hasImageUrl &&
-    isExplicitInstagramPublishRequest(humanText) &&
-    !alreadyCalled;
- 
-  const model = forcePublish
-    ? llm.bindTools(securedTools, {
-        tool_choice: "publish_instagram_image",
-      })
-    : llmWithTools;
- 
-  const response = await model.invoke([
-    new SystemMessage(systemPrompt),
-    ...messages,
-  ]);
- 
+  const intent = requestedAction(humanText);
+  const firstStep = lastHumanIndex === messages.length - 1;
+  const hasRecipient = /[^\s@]+@[^\s@]+\.[^\s@]+/.test(humanText);
+  const hasTime = /\b(?:\d{1,2}(?::\d\d|\s*(?:am|pm))|noon|midnight)\b/i.test(humanText);
+  const force = firstStep && (
+    (intent === "send_email" && hasRecipient) ||
+    (intent === "create_calendar_event" && hasTime) ||
+    (intent === "publish_instagram_image" && hasImageUrl && isExplicitInstagramPublishRequest(humanText))
+  );
+
+  const tool = enabledTools.find(t => t.name === intent);
+  if (intent && !tool) throw new Error("Action tool unavailable");
+  const model = force ? llm.bindTools([tool], { tool_choice: intent }) : llmWithTools;
+  let response;
+  try {
+    response = await model.invoke([new SystemMessage(systemPrompt), ...messages]);
+  } catch (error) {
+    if (!force || intent !== "send_email" || !literalEmail(humanText)) throw error;
+  }
+  if (force && intent === "send_email" && !response?.tool_calls?.length) {
+    const draft = literalEmail(humanText);
+    if (draft && z.string().email().safeParse(draft.to).success) {
+      response = new AIMessage({
+        content: "",
+        tool_calls: [{ id: randomUUID(), name: "send_email", args: draft, type: "tool_call" }],
+      });
+    }
+  }
+  if (!response) throw new Error("Unable to prepare email preview");
+  if (force && (response.tool_calls?.length !== 1 || response.tool_calls[0].name !== intent)) {
+    throw new Error("No valid action preview returned");
+  }
+  if (response.tool_calls?.some(call => !enabledTools.some(tool => tool.name === call.name))) {
+    throw new Error("Agent requested a tool that is not enabled");
+  }
+  if (intent && !response.tool_calls?.length) {
+    const question = {
+      send_email: "Please provide the recipient's email address and what to send.",
+      create_calendar_event: "Please include the event title, date and time.",
+      publish_instagram_image: "Please attach the image for your Instagram post.",
+    }[intent];
+    return { messages: [new AIMessage("No action was taken. " + question)] };
+  }
   return { messages: [response] };
 };
 
@@ -1189,7 +1171,8 @@ Generate an Instagram caption.
           ...call,
           args: {
             ...call.args,
-            caption: finalCaption,
+            caption: decision.caption,
+            hashtags: [],
           },
         }
       : call
@@ -1296,7 +1279,7 @@ Generate an Instagram caption.
 
     if (lastMessage instanceof ToolMessage) {
       // Rejected or invalid action.
-      return "chat";
+      return END;
     }
 
     // Approved action: execute the tool.
@@ -1315,7 +1298,9 @@ Generate an Instagram caption.
     .addEdge(START, "chat")
     .addConditionalEdges("chat", routeAfterChat)
     .addConditionalEdges("actionApproval", routeAfterApproval)
-    .addEdge("tools", "chat")
+    .addConditionalEdges("tools", state =>
+      approvalToolNames.has(state.messages.at(-1)?.name) ? END : "chat"
+    )
     .addEdge("blockInstagramPublish", "chat");
 
   const checkpointer = await getCheckpointer();
@@ -1349,6 +1334,22 @@ Generate an Instagram caption.
 // --------------------------------------------------
 
 const formatResult = (result, modelName) => {
+  const last = result.messages?.at(-1);
+  if (last?._getType?.() === "tool" && !result.__interrupt__?.length) {
+    const completed = confirmedAction(last);
+    const messages = {
+      send_email: "Email sent successfully.",
+      create_calendar_event: "Calendar event created successfully.",
+      publish_instagram_image: "Instagram image published successfully.",
+    };
+    return {
+      model: modelName,
+      completed,
+      failed: !completed,
+      reply: completed ? messages[last.name] :
+        "No completion confirmed. Check the connected account before trying again.",
+    };
+  }
   const lastMessage = result.messages?.[result.messages.length - 1];
 
   return {
@@ -1423,6 +1424,7 @@ export const resumeAgentGraph = async ({
   threadId,
   userId,
   approved,
+  preview,
 }) => {
   if (!threadId) {
     throw new Error("threadId is required.");
@@ -1438,10 +1440,17 @@ export const resumeAgentGraph = async ({
 
   const { graph, modelName } = await createAgentGraph(agent, userId);
 
+  const snapshot = await graph.getState({ configurable: { thread_id: threadId } });
+  const active = snapshot.tasks.flatMap(task => task.interrupts ?? [])[0];
+  if (!active || active.id !== preview.id || active.value.toolCallId !== preview.value.toolCallId) {
+    throw new Error("Stale approval");
+  }
+
   const result = await graph.invoke(
     new Command({
       resume: {
         approved,
+        caption: preview.value.caption,
       },
     }),
     {

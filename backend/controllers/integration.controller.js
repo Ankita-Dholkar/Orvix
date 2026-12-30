@@ -74,11 +74,12 @@ export const googleCallback = async (req, res) => {
 
     const { tokens } = await googleOAuthClient.getToken(code);
 
-    googleOAuthClient.setCredentials(tokens);
+    const client = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, process.env.GOOGLE_REDIRECT_URI);
+    client.setCredentials(tokens);
 
     const oauth2 = google.oauth2({
       version: "v2",
-      auth: googleOAuthClient,
+      auth: client,
     });
 
     const { data: profile } = await oauth2.userinfo.get();
@@ -293,7 +294,7 @@ export const instagramCallback = async (req, res) => {
       );
 
       return res.redirect(
-        `${process.env.FRONTEND_URL}/?instagram=error`
+        `${process.env.FRONTEND_URL}/integrations?instagram=error`
       );
     }
 
@@ -367,7 +368,7 @@ connection.connectedAt = new Date();
 
 await connection.save();
     return res.redirect(
-      `${process.env.FRONTEND_URL}/?instagram=connected`
+      `${process.env.FRONTEND_URL}/integrations?instagram=connected`
     );
   } catch (error) {
     console.error(
@@ -376,7 +377,7 @@ await connection.save();
     );
 
     return res.redirect(
-      `${process.env.FRONTEND_URL}/?instagram=error`
+      `${process.env.FRONTEND_URL}/integrations?instagram=error`
     );
   }
 };

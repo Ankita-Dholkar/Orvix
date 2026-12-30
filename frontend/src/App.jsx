@@ -1,5 +1,4 @@
 
-import React from 'react'
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import Login from './pages/Login'
 import Home from './pages/Home'
@@ -28,7 +27,9 @@ function App() {
   if (error) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#0e0e12] p-4 text-red-400">
-        {error}
+        <div className="space-y-4 text-center"><p>{error}</p>
+          <button className="rounded-lg border px-4 py-2 text-white" onClick={() => window.location.reload()}>Retry</button>
+        </div>
       </div>
     );
   }

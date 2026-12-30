@@ -48,49 +48,28 @@ export default function Integrations() {
   const [loading, setLoading] = useState(true);
   const [connecting, setConnecting] = useState(null);
   const [disconnecting, setDisconnecting] = useState(null);
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
+  const [params] = useState(() => new URLSearchParams(window.location.search));
+  const [error, setError] = useState(() => params.has("error") || params.get("instagram") === "error"
+    ? "Account connection failed. Please try again." : "");
+  const [success, setSuccess] = useState(() => {
+    if (params.get("google") === "connected") return "Google account connected successfully.";
+    if (params.get("instagram") === "connected") return "Instagram account connected successfully.";
+    return "";
+  });
 
-  const fetchIntegrations = useCallback(async () => {
-    try {
-      setError("");
-
-      const { data } = await api.get("/api/integrations");
-
+  const fetchIntegrations = useCallback(() =>
+    api.get("/api/integrations").then(({ data }) => {
       setIntegrations(data.integrations || {});
-    } catch (err) {
-      console.error("Failed to fetch integrations:", err);
-
-      setError(
-        err.response?.data?.message ||
-          "Failed to load integrations. Please try again."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    }).catch(err => {
+      setError(err.response?.data?.message || "Failed to load integrations.");
+    }).finally(() => setLoading(false)), []);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-
-    const googleStatus = params.get("google");
-    const instagramStatus = params.get("instagram");
-    const oauthError = params.get("error");
-
-    if (googleStatus === "connected") {
-      setSuccess("Google account connected successfully.");
-    } else if (instagramStatus === "connected") {
-      setSuccess("Instagram account connected successfully.");
-    } else if (oauthError) {
-      setError("Account connection failed. Please try again.");
+    if (params.has("google") || params.has("instagram") || params.has("error")) {
+      window.history.replaceState(window.history.state, "", window.location.pathname);
     }
-
-    if (googleStatus || instagramStatus || oauthError) {
-      window.history.replaceState({}, "", window.location.pathname);
-    }
-
     fetchIntegrations();
-  }, [fetchIntegrations]);
+  }, [fetchIntegrations, params]);
 
   const handleConnect = async (id) => {
     try {

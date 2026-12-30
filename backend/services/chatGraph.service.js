@@ -1,5 +1,6 @@
 import dotenv from "dotenv"
 dotenv.config()
+import { SystemMessage } from "@langchain/core/messages";
 import { ChatGroq } from "@langchain/groq";
 import {
   StateGraph,
@@ -16,7 +17,10 @@ const model = new ChatGroq({
 });
 
 const chatNode = async (state) => {
-  const response = await model.invoke(state.messages);
+  const response = await model.invoke([
+    new SystemMessage("This is general chat. You cannot take external actions. Direct users to select an agent for Gmail, calendar or Instagram tasks. Never claim you performed a task."),
+    ...state.messages,
+  ]);
 
   return {
     messages: [response],

@@ -1,44 +1,24 @@
-
 import User from "../models/user.model.js";
 
-export const deductCredits = async ({ userId, credits }) => {
-  if (!userId) {
-    throw new Error("User ID is required");
-  }
+export const costs = { chat: 5, agent: 10, action: 15 };
 
-  if (!Number.isInteger(credits) || credits <= 0) {
-    throw new Error("Credits must be a positive integer");
-  }
-
-  const user = await User.findOneAndUpdate(
-    {
-      _id: userId,
-      credits: { $gte: credits },
-    },
-    {
-      $inc: {
-        credits: -credits,
-      },
-    },
-    {
-      new: true,
-      runValidators: true,
-    }
+// A reservation reduces spendable credit before the graph runs. The operation
+// ID makes both settlement and release safe to retry.
+export async function reserveCredits(userId, operation, amount) {
+  const key = "reservations." + operation;
+  return User.findOneAndUpdate(
+    { _id: userId, credits: { $gte: amount }, [key]: { $exists: false } },
+    { $inc: { credits: -amount }, $set: { [key]: amount } },
+    { returnDocument: "after" }
   );
+}
 
-  if (!user) {
-    const existingUser = await User.exists({ _id: userId });
-
-    if (!existingUser) {
-      throw new Error("User not found");
-    }
-
-    throw new Error("Insufficient credits");
-  }
-
-  return {
-    success: true,
-    creditsDeducted: credits,
-    remainingCredits: user.credits,
-  };
-};
+export async function settleCredits(userId, operation, amount, charge) {
+  const key = "reservations." + operation;
+  const user = await User.findOneAndUpdate(
+    { _id: userId, [key]: amount },
+    { $unset: { [key]: 1 }, $inc: { credits: charge ? 0 : amount } },
+    { returnDocument: "after" }
+  );
+  return (user ?? await User.findById(userId)).credits;
+}

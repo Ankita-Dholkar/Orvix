@@ -1,5 +1,4 @@
-import dotenv from "dotenv";
-dotenv.config();
+// Stdio is reserved for MCP messages. The API supplies the child environment.
 import { GoogleGenAI } from "@google/genai";
 import axios from "axios";
 import { McpServer } from "@modelcontextprotocol/server";
@@ -1263,9 +1262,7 @@ IMPORTANT:
         );
       }
 
-      console.log(
-        "Image analysis completed successfully."
-      );
+      console.error("Image analysis completed successfully.");
 
       // 9. Return result to MCP client
       return {

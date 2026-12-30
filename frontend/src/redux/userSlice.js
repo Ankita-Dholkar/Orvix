@@ -20,6 +20,17 @@ const authSlice = createSlice({
       state.error = null;
     },
 
+    updateCredits: (state, { payload }) => {
+      if (state.user?.id === payload.id && Number.isFinite(payload.credits)) {
+        state.user.credits = payload.credits;
+      }
+    },
+
+    sessionUnavailable: (state) => {
+      state.loading = false;
+      state.error = "Unable to reach Orvix. Please try again.";
+    },
+
     clearUser: (state) => {
       state.user = null;
       state.loading = false;
@@ -28,5 +39,5 @@ const authSlice = createSlice({
   },
 });
 
-export const { setUser, clearUser } = authSlice.actions;
+export const { setUser, clearUser, updateCredits, sessionUnavailable } = authSlice.actions;
 export default authSlice.reducer;
